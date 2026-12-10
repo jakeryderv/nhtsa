@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How talkviz answers NHTSA questions</title>
+<meta name="claude:search" content="A short system design note for talkviz, a tool that turns a plain-language question into a checked SQL query, a chart and a short reply. It shows the steps of one turn as a diagram, lists the parts of the code, and describes the NHTSA vehicle safety complaints data it queries: the raw flat file, the three curated DuckDB tables and the manifest. A one-page technical overview or architecture brief.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one reading column of about 46rem; figures and tables may run the full column and scroll sideways on their own. */
+:root {
+  --ground: #f6f7f9;
+  --panel: #ffffff;
+  --ink: #1b2330;
+  --muted: #5b6676;
+  --line: #d6dbe3;
+  --accent: #1f5fd1;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #10141b;
+    --panel: #171d27;
+    --ink: #e4e8ef;
+    --muted: #97a2b3;
+    --line: #2c3544;
+    --accent: #6ea4ff;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #10141b;
+  --panel: #171d27;
+  --ink: #e4e8ef;
+  --muted: #97a2b3;
+  --line: #2c3544;
+  --accent: #6ea4ff;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 1rem/1.6 var(--font-body);
+}
+main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2.75rem;
+}
+header p { color: var(--muted); margin: 0.5rem 0 0; max-width: 38rem; }
+h1, h2 { font-family: var(--font-display); font-weight: 600; text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: 2.1rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.35rem; padding-bottom: 0.4rem; border-bottom: 2px solid var(--ink); }
+h3 { font: 600 0.8rem/1.3 var(--font-body); text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0; }
+section { display: flex; flex-direction: column; gap: 1.1rem; }
+p { margin: 0; }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; }
+ol, ul { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.6rem; }
+.scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.scroll svg { display: block; min-width: 760px; width: 100%; height: auto; color: var(--ink); }
+figcaption { color: var(--muted); font-size: 0.9rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+th.num { text-align: right; }
+td:first-child { white-space: nowrap; }
+pre {
+  margin: 0; padding: 0.9rem 1rem; overflow-x: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  font: 400 0.84rem/1.55 var(--font-mono);
+}
+pre .c { color: var(--muted); }
+.steps { counter-reset: step; list-style: none; padding: 0; gap: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 2rem 1fr; gap: 0.25rem; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
+.steps li:last-child { border-bottom: 0; }
+.steps li::before { content: counter(step); font: 500 0.88rem/1.8 var(--font-mono); color: var(--accent); }
+.note { color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>How talkviz answers NHTSA questions</h1>
+    <p>talkviz turns a plain-language question into a checked SQL query, a chart and a short reply. This note covers how one question is handled, the parts of the code, and the complaints data it queries.</p>
+  </header>
+
+  <section>
+    <h2>One turn, start to finish</h2>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 1042 320" role="img" aria-label="A message goes to a router, then a planner, then query checks against a read-only DuckDB database, then a reply writer, then the chat. Rejected queries go back to the planner. Requests that only redraw a chart skip from the router straight to the chat.">
+          <defs>
+            <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="currentColor"/></marker>
+            <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#3b7be0"/></marker>
+          </defs>
+          <g fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="10" y="130" width="96" height="60" rx="5"/>
+            <rect x="170" y="130" width="120" height="60" rx="5"/>
+            <rect x="354" y="130" width="130" height="60" rx="5"/>
+            <rect x="752" y="130" width="120" height="60" rx="5"/>
+            <rect x="936" y="130" width="96" height="60" rx="5"/>
+            <rect x="354" y="252" width="130" height="48" rx="5" stroke-dasharray="4 3"/>
+            <rect x="548" y="252" width="140" height="48" rx="5" stroke-dasharray="4 3"/>
+            <path d="M106 160H168" marker-end="url(#a)"/>
+            <path d="M290 148H352" marker-end="url(#a)"/>
+            <path d="M484 148H546" marker-end="url(#a)"/>
+            <path d="M688 160H750" marker-end="url(#a)"/>
+            <path d="M872 160H934" marker-end="url(#a)"/>
+            <path d="M230 130V64H984V128" marker-end="url(#a)"/>
+            <path d="M419 252V192" marker-end="url(#a)"/>
+            <path d="M618 192V250" marker-start="url(#a)" marker-end="url(#a)"/>
+          </g>
+          <g fill="none" stroke="#3b7be0" stroke-width="1.8">
+            <rect x="548" y="130" width="140" height="60" rx="5"/>
+            <path d="M548 174H486" marker-end="url(#b)"/>
+          </g>
+          <g fill="currentColor" font-family="IBM Plex Sans, system-ui, sans-serif" text-anchor="middle">
+            <g font-size="13.5" font-weight="600">
+              <text x="58" y="156">Message</text>
+              <text x="230" y="156">Router</text>
+              <text x="419" y="156">Planner</text>
+              <text x="618" y="156">Query checks</text>
+              <text x="812" y="156">Reply writer</text>
+              <text x="984" y="156">Chat</text>
+              <text x="419" y="273">Manifest</text>
+              <text x="618" y="273">DuckDB</text>
+            </g>
+            <g font-size="11.5" opacity="0.75">
+              <text x="58" y="174">typed or spoken</text>
+              <text x="230" y="174">small, fast model</text>
+              <text x="419" y="174">SQL + chart spec</text>
+              <text x="618" y="174">lint, plan, run</text>
+              <text x="812" y="174">numbers checked</text>
+              <text x="984" y="174">chart + reply</text>
+              <text x="419" y="290">tables, caveats</text>
+              <text x="618" y="290">read-only</text>
+              <text x="607" y="56">redraw, zoom or show a chart again: no language model</text>
+              <text x="321" y="140">new data</text>
+              <text x="516" y="140">query</text>
+              <text x="516" y="190">reason</text>
+              <text x="720" y="152">rows</text>
+              <text x="452" y="226">all it sees</text>
+              <text x="640" y="226">runs</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+      <figcaption>The planner's query has to pass the checks (in blue) before anything is drawn. A rejected query goes back to the planner with the reason. Requests that only change how an existing chart looks skip both language models.</figcaption>
+    </figure>
+
+    <h3>What each step does</h3>
+    <ol class="steps">
+      <li><span><strong>Route.</strong> A small decision model looks at the message. If it is confident the message only asks to redraw, zoom or bring back a chart, talkviz does that directly in about a quarter of a second. Anything else, or any doubt, goes to the planner.</span></li>
+      <li><span><strong>Plan.</strong> The planning model sees the manifest, the chat so far and the charts that exist. It returns up to four chart actions, such as create, change, filter into a sub-chart, or undo. Each carries one SQL query and a chart spec that names columns.</span></li>
+      <li><span><strong>Check the query.</strong> It must be a single <code>SELECT</code> over the manifest's tables. DuckDB plans it without running it, which catches wrong names and types. Then it runs read-only, with file and network access off, a 2,000-row limit and a 20-second timeout.</span></li>
+      <li><span><strong>Check the chart.</strong> The spec must fit the columns the query returned, so the interface only gets charts it can draw.</span></li>
+      <li><span><strong>Reply.</strong> A second, smaller model writes one or two sentences from the results. Every number it writes must appear in those results; a draft that fails is sent back.</span></li>
+      <li><span><strong>Save.</strong> The chart's definition, each version of it, each result and the conversation go into one local SQLite file.</span></li>
+    </ol>
+    <p class="note">A chart is a saved definition (title, SQL, spec), not data. Showing it again re-runs its query on the current database.</p>
+  </section>
+
+  <section>
+    <h2>Parts of the code</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Part</th><th>Where</th><th>What it is</th></tr></thead>
+        <tbody>
+          <tr><td>Turn pipeline</td><td class="mono">turn.py, llm.py</td><td>Route, plan, reply. The model calls go through pydantic-ai to OpenRouter.</td></tr>
+          <tr><td>Router</td><td class="mono">route.py</td><td>The fast first look, using OpenRouter's Decisions API.</td></tr>
+          <tr><td>Query safety</td><td class="mono">sql.py</td><td>Lint with sqlglot, then plan and run in DuckDB.</td></tr>
+          <tr><td>Charts</td><td class="mono">charts.py, workspace.py</td><td>Chart specs and their checks, plus the actions a chat's charts support.</td></tr>
+          <tr><td>Number check</td><td class="mono">speech.py</td><td>Finds numbers in a reply that the results do not support.</td></tr>
+          <tr><td>Storage</td><td class="mono">store.py, sources.py</td><td>SQLite for chats and results; a JSON registry of data sources.</td></tr>
+          <tr><td>Web app</td><td class="mono">server.py, frontend/</td><td>FastAPI JSON API, with a React and Plotly interface built into the package.</td></tr>
+          <tr><td>Voice</td><td class="mono">voice.py</td><td>Speech to text and back through ElevenLabs, proxied by the server.</td></tr>
+          <tr><td>Scoring</td><td class="mono">evaluate.py</td><td>Runs a model on questions with known answers and compares the data returned.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Defaults: Claude Sonnet 5.5 at low effort plans, Claude Haiku 5.5 with reasoning off replies. Both can be changed per chat.</p>
+  </section>
+
+  <section>
+    <h2>The NHTSA data</h2>
+    <p>The source is NHTSA's public file of vehicle safety complaints, received from 1 January 1995 to 18 October 2026 in the copy used here.</p>
+
+    <h3>From raw file to database</h3>
+    <ol class="steps">
+      <li><span><strong>Raw.</strong> <code>FLAT_CMPL.txt</code> is a 1.6 GB tab-separated file with no header row. Its 51 fields are listed in <code>CMPL.txt</code>. It has one row per complaint, product and component, 2,258,118 rows in all, so one complaint can span several rows.</span></li>
+      <li><span><strong>Load.</strong> <code>nhtsa.load</code> types the fields from NHTSA's field list and collapses the rows to one per complaint.</span></li>
+      <li><span><strong>Curate.</strong> <code>nhtsa build-db</code> writes three tables with plain column names to <code>nhtsa.duckdb</code>. VINs, cities, dealer contacts and the mostly empty tire and child-seat fields are left out.</span></li>
+    </ol>
+
+    <h3>Tables</h3>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Table</th><th class="num">Rows</th><th>One row per</th><th>Columns</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">complaints</td><td class="num">1,627,226</td><td>Complaint</td><td>Received and incident dates, source, product type, crash, fire, injuries, deaths, medical attention, police report, mileage, state, and the description text (up to 2,048 characters).</td></tr>
+          <tr><td class="mono">complaint_vehicles</td><td class="num">1,669,540</td><td>Complaint and product</td><td>Manufacturer, make, model, model year. Makes that differ only in punctuation are merged.</td></tr>
+          <tr><td class="mono">complaint_components</td><td class="num">2,204,479</td><td>Complaint and component</td><td>One of 25 component categories, such as brakes or air bags, plus NHTSA's full component text.</td></tr>
+          <tr><td class="mono">dataset_info</td><td class="num">1</td><td>Database</td><td>The data version and when the database was built.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The tables join on <code>complaint_id</code>, NHTSA's reference number. Because a complaint can list several vehicles and components, counts across a join use <code>count(DISTINCT complaint_id)</code>.</p>
+
+    <h3>The manifest</h3>
+    <p><code>sources/complaints.yaml</code> is the only description of the data the planner sees. <code>build-db</code> fails if it and the database disagree.</p>
+<pre>name: nhtsa_complaints
+dialect: duckdb
+data_version_sql: SELECT data_version FROM dataset_info
+caveats:              <span class="c"># shown under each chart</span>
+  - Complaint counts are not defect rates. ...
+tables:               <span class="c"># every table and column, with a description</span>
+  - name: complaints
+    columns:
+      - name: source
+        type: VARCHAR
+        values: [website, hotline, questionnaire, letter, mobile_app, other]
+examples:             <span class="c"># 3 questions with correct SQL, shown to the planner</span>
+suggestions:          <span class="c"># 18 questions offered in a new chat</span></pre>
+    <p>Five caveats travel with every answer: counts are not defect rates, reports are unverified, the latest year is incomplete, fields before May 2021 can mean "not recorded", and joins repeat complaints.</p>
+    <p><code>sources/complaints.eval.yaml</code> holds 32 questions with a correct query each, for scoring a model with <code>talkviz eval</code>.</p>
+  </section>
+</main>
+</body>
+</html>

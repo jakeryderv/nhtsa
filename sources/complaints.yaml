@@ -186,3 +186,24 @@ examples:
       WHERE v.make = 'TESLA'
       GROUP BY c.received_year
       ORDER BY c.received_year
+
+# Questions offered in a new chat. The planner does not see these.
+suggestions:
+  - How many complaints were received each year?
+  - Which makes have the most brake complaints since 2020?
+  - What share of Tesla complaints reported a crash, by year?
+  - Which 10 makes have the most complaints?
+  - Which components get the most complaints?
+  - Which components come up most in complaints that reported a fire?
+  - Which 10 states do the most complaints come from?
+  - How many complaints did Tesla get each year?
+  - What are the top 5 components in Tesla complaints?
+  - How many brake complaints were received each year?
+  - How do engine complaints compare for Hyundai and Kia?
+  - Which 5 Honda models have the most complaints?
+  - How many complaints came in through each source?
+  - How many complaints reported a crash each year since 2015?
+  - Which makes have the most steering complaints since 2020?
+  - How many complaints were received in each month of 2024?
+  - How many complaints are there for each Jeep Grand Cherokee model year from 2011 to 2020?
+  - How many tire complaints were received each year from 2000 to 2005?
